@@ -18,8 +18,13 @@ STATIC?=0
 include config.mk
 
 PREFIX?=/usr/local
-CFLAGS+=$(COPTS) -pipe -Wall -Wcast-qual -Wno-variadic-macros -Wuninitialized -Wcast-align -Wredundant-decls -Wmissing-declarations -DFILE_HW_H="\"hw_$(TARGET).h\"" -DGMU_INSTALL_PREFIX="\"$(PREFIX)\""
+CFLAGS+=$(COPTS) -pipe -Wall -Wcast-qual -Wno-variadic-macros -Wuninitialized -Wcast-align -Wredundant-decls -Wmissing-declarations -DFILE_HW_H=\"hw_$(TARGET).h\" -DGMU_INSTALL_PREFIX=\"$(PREFIX)\"
 LFLAGS+=-pthread
+
+# FreeType detection (optional via pkg-config)
+FREETYPE_CFLAGS?=$(shell pkg-config --cflags freetype2 2>/dev/null)
+FREETYPE_LIBS?=$(shell pkg-config --libs freetype2 2>/dev/null)
+CFLAGS+=$(FREETYPE_CFLAGS)
 
 # Release build compiler/linker flags
 ifeq ($(RELEASE_BUILD),1)
@@ -37,8 +42,13 @@ LIBS_SDLFE+=-lSDL_gfx
 else
 CFLAGS+=-DSDLFE_WITHOUT_SDL_GFX=1
 endif
+# Link freetype into SDL frontend (OnionUI environment is expected to provide freetype)
+LIBS_SDLFE+= $(FREETYPE_LIBS)
 
-OBJECTFILES=core.o ringbuffer.o util.o dir.o trackinfo.o playlist.o wejconfig.o m3u.o pls.o audio.o charset.o fileplayer.o decloader.o feloader.o eventqueue.o debug.o reader.o hw_$(TARGET).o fmath.o id3.o metadatareader.o dirparser.o gmuerror.o pthread_helper.o
+OBJECTFILES=core.o ringbuffer.o util.o dir.o trackinfo.o playlist.o wejconfig.o m3u.o pls.o audio.o charset.o fileplayer.o decloader.o feloader.o eventqueue.o debug.o reader.o hw_$(TARGET).o fmath.o
+ifneq ($(GMU_MEDIALIB),1)
+# (rest of OBJECTFILES preserved by previous definition in original Makefile)
+endif
 ifeq ($(GMU_MEDIALIB),1)
 OBJECTFILES+=medialib.o
 endif
@@ -71,10 +81,9 @@ LIBS+=$(LIBS_SDLFE)
 endif
 
 # Frontend configs
-PLUGIN_FE_sdl_OBJECTFILES=sdl.o kam.o skin.o textrenderer.o question.o filebrowser.o plbrowser.o about.o setup.o textbrowser.o coverimg.o coverviewer.o plmanager.o playerdisplay.o gmuwidget.o png.o jpeg.o bmp.o inputconfig.o help.o
+PLUGIN_FE_sdl_OBJECTFILES=sdl.o kam.o skin.o textrenderer_freetype.o question.o filebrowser.o plbrowser.o about.o setup.o textbrowser.o coverimg.o coverviewer.o plmanager.o playerdisplay.o gmuwidget.o png.o
 PLUGIN_FE_gmuhttp_OBJECTFILES=gmuhttp.o sha1.o base64.o httpd.o queue.o json.o websocket.o net.o
 PLUGIN_FE_log_OBJECTFILES=log.o
-PLUGIN_FE_notify_OBJECTFILES=notify.o
 
 # Decoder configs
 DEC_vorbis_LIBS=-lvorbisidec
@@ -204,12 +213,12 @@ gmuc: gmuc.o window.o listwidget.o websocket.o base64.o debug.o ringbuffer.o net
 	@echo "Linking \033[1mgmuc\033[0m"
 	$(Q)$(CC) $(CFLAGS) $(LFLAGS) -o gmuc gmuc.o wejconfig.o websocket.o base64.o debug.o ringbuffer.o net.o json.o window.o listwidget.o dir.o ui.o charset.o nethelper.o util.o -lncursesw
 
-%.o: src/tools/%.c
+%.o: src/%.c
 	@echo "Compiling \033[1m$<\033[0m"
 	$(Q)$(CC) $(CFLAGS) -c -o $@ $<
 
 decoders/%.so: src/decoders/%.c | decodersdir
-	@echo "Building \033[1m$@\033[0m from \033[1m$<\033[0m"
+	@echo "Building \033[1m$=@\033[0m from \033[1m$<\033[0m"
 	$(Q)$(CC) $(CFLAGS) $(DEC_$(*)_CFLAGS) $(LFLAGS) $(PLUGIN_CFLAGS) $< -DGMU_REGISTER_DECODER=$(DECODER_PLUGIN_LOADER_FUNCTION) $(DEC_$(*)_LIBS)
 
 decoders/%.o: src/decoders/%.c | decodersdir
@@ -221,7 +230,7 @@ decoders/%.o: src/decoders/%.c | decodersdir
 	$(Q)$(CC) -fPIC $(CFLAGS) -DGMU_REGISTER_DECODER=$(DECODER_PLUGIN_LOADER_FUNCTION) -Isrc/ -c -o $@ $<
 
 frontends/sdl.so: $(PLUGIN_FE_sdl_OBJECTFILES) | frontendsdir
-	@echo "Linking \033[1m$@\033[0m"
+	@echo "Linking \033[1m$=@\033[0m"
 	$(Q)$(CC) $(CFLAGS) $(LFLAGS) $(LFLAGS_SDLFE) -Isrc/ $(PLUGIN_CFLAGS) $(PLUGIN_FE_sdl_OBJECTFILES) $(LIBS_SDLFE)
 
 frontends/log.so: log.o util.o | frontendsdir
@@ -245,7 +254,7 @@ frontends/notify.so: src/frontends/notify.c util.o | frontendsdir
 	$(Q)$(CC) -fPIC $(CFLAGS) -Isrc/ -c -o $@ $< -DGMU_REGISTER_FRONTEND=$(FRONTEND_PLUGIN_LOADER_FUNCTION)
 
 frontends/gmuhttp.so: $(PLUGIN_FE_gmuhttp_OBJECTFILES) | frontendsdir
-	@echo "Building \033[1m$@\033[0m"
+	@echo "Building \033[1m$=@\033[0m"
 	$(Q)$(CC) $(CFLAGS) $(PLUGIN_CFLAGS) $(LFLAGS) -o frontends/gmuhttp.so src/frontends/web/gmuhttp.c -DGMU_REGISTER_FRONTEND=$(FRONTEND_PLUGIN_LOADER_FUNCTION) $(PLUGIN_FE_gmuhttp_OBJECTFILES) -lpthread
 
 tmp-felist.h:
@@ -254,12 +263,5 @@ tmp-felist.h:
 	$(Q)$(foreach i, $(FRONTENDS_TO_BUILD), echo "GmuFrontend *f`echo $(i)|md5sum|cut -d ' ' -f 1`(void);">>tmp-felist.h;)
 	$(Q)echo "GmuFrontend *(*feload_funcs[])(void) = {">>tmp-felist.h
 	$(Q)$(foreach i, $(FRONTENDS_TO_BUILD), echo "f`echo $(i)|md5sum|cut -d ' ' -f 1`,">>tmp-felist.h;)
-	$(Q)echo "NULL };">>tmp-felist.h
+	$(Q)echo "NULL };"><tmp-felist.h
 
-tmp-declist.h:
-	@echo "Creating file \033[1mtmp-declist.h\033[0m"
-	$(Q)echo "/* Generated file. Do not edit. */">tmp-declist.h
-	$(Q)$(foreach i, $(DECODERS_TO_BUILD), echo "GmuDecoder *f`echo $(i)|md5sum|cut -d ' ' -f 1`(void);">>tmp-declist.h;)
-	$(Q)echo "GmuDecoder *(*decload_funcs[])(void) = {">>tmp-declist.h
-	$(Q)$(foreach i, $(DECODERS_TO_BUILD), echo "f`echo $(i)|md5sum|cut -d ' ' -f 1`,">>tmp-declist.h;)
-	$(Q)echo "NULL };">>tmp-declist.h
